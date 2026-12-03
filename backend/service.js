@@ -25,12 +25,16 @@ export class Service{
   async generate(id,{revision,force=false}={}){const q=this.repo.requireProposal(id);if(Number(revision)!==q.revision)throw fail(409,'O orçamento mudou. Reabra antes de gerar o PDF.');return this.pdf(q,force)}
   async schedule(id,input){
     if(typeof input.key!=='string'||!/^[a-zA-Z0-9-]{16,100}$/.test(input.key))throw fail(400,'Confirmação inválida. Revise o agendamento.');
-    const requestHash=crypto.createHash('sha256').update(JSON.stringify({id,kind:'schedule',date:input.date,time:input.time,duration:input.duration,revision:input.revision})).digest('hex');
+    const requestHash=crypto.createHash('sha256').update(JSON.stringify({id,kind:'schedule',date:input.date,time:input.time,duration:input.duration,revision:input.revision,...(input.address!==undefined?{address:input.address}:{} )})).digest('hex');
     const replay=this.repo.replay(input.key,requestHash);if(replay)return replay;
     return this.locked(id,async signal=>{
       const replay=this.repo.replay(input.key,requestHash);if(replay)return replay;
       const q=this.repo.requireProposal(id);if(Number(input.revision)!==q.revision)throw fail(409,'O orçamento foi alterado. Confira novamente os valores antes de confirmar.');cleanQuote(q,true);
-      const values=O.scheduleInput(input.date,input.time,input.duration),c=this.google.requireConnection(),op=this.repo.operation(id);
+      const values=O.scheduleInput(input.date,input.time,input.duration);
+      const address=input.address===undefined?(this.repo.operation(id).schedule?.address||q.address):input.address;
+      if(typeof address!=='string'||!address.trim()||address.length>800)throw fail(400,'Informe o endere\u00e7o completo do atendimento (at\u00e9 800 caracteres).');
+      values.address=address.trim();
+      const c=this.google.requireConnection(),op=this.repo.operation(id);
       if(['cancelled','completed'].includes(op.status))throw fail(409,'Reabra o orçamento antes de agendar.');
       const previous=this.repo.job(id);
       if(previous?.kind==='cancel')throw fail(409,'Conclua o cancelamento pendente antes de agendar novamente.');
@@ -42,9 +46,9 @@ export class Service{
       this.repo.setJob(id,job);
       try{
         const pdf=await this.pdf(q),file=await this.google.upload(pdf,{signal}),total=modelo.totals(q).pix;aborted(signal);
-        const description=[`CLIENTE\n${q.client}`,`CONTATO\n${[q.clientContact,q.clientEmail].filter(Boolean).join(' · ')||'Não informado'}`,`ENDEREÇO\n${q.address}`,'SERVIÇOS\n'+q.items.map(i=>`${i.quantity} ${i.unit} · ${i.service}`).join('\n'),`VALOR NO PIX\n${money(total)}`,`ORÇAMENTO\n${q.number} · PDF versão ${pdf.version}`,q.terms.notes?`OBSERVAÇÕES\n${q.terms.notes}`:''].filter(Boolean).join('\n\n');
+        const description=[`CLIENTE\n${q.client}`,`CONTATO\n${[q.clientContact,q.clientEmail].filter(Boolean).join(' · ')||'Não informado'}`,`ENDEREÇO\n${values.address}`,'SERVIÇOS\n'+q.items.map(i=>`${i.quantity} ${i.unit} · ${i.service}`).join('\n'),`VALOR NO PIX\n${money(total)}`,`ORÇAMENTO\n${q.number} · PDF versão ${pdf.version}`,q.terms.notes?`OBSERVAÇÕES\n${q.terms.notes}`:''].filter(Boolean).join('\n\n');
         const intentHash=crypto.createHash('sha256').update(JSON.stringify({values,fingerprint:pdf.fingerprint})).digest('hex');
-        const body={summary:`${q.company.name} | ${q.client} | ${q.items[0].service}`,location:q.address,description,start:{dateTime:values.start,timeZone:O.timezone},end:{dateTime:values.end,timeZone:O.timezone},attachments:[{fileUrl:file.url,fileId:file.id,title:pdf.filename,mimeType:'application/pdf'}],extendedProperties:{private:{ecocleanWorkspace:this.repo.config('workspaceId'),proposalId:id,intentHash}}};
+        const body={summary:`${q.company.name} | ${q.client} | ${q.items[0].service}`,location:values.address,description,start:{dateTime:values.start,timeZone:O.timezone},end:{dateTime:values.end,timeZone:O.timezone},attachments:[{fileUrl:file.url,fileId:file.id,title:pdf.filename,mimeType:'application/pdf'}],extendedProperties:{private:{ecocleanWorkspace:this.repo.config('workspaceId'),proposalId:id,intentHash}}};
         const event=await this.google.upsertEvent(calendarId,eventId,body,this.repo.config('workspaceId'),{signal});aborted(signal);
         if(!event?.id||event.status==='cancelled')throw fail(502,'O Google não confirmou a criação do evento.');
         return this.repo.complete(id,{id,status:'scheduled',schedule:{id:active?.id||crypto.randomUUID(),...values,sync:'confirmed',eventId:event.id,eventUrl:event.htmlLink||null,calendarId,accountSub:c.sub,pdfId:pdf.id,driveId:file.id},suggestedSchedule:null},input.key,requestHash);

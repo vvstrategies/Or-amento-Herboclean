@@ -38,6 +38,17 @@ try{
   assert.deepEqual(await data('/api/proposals/'+q.id+'/schedule',input),confirmed);
   const event=fixture.events.get(confirmed.schedule.eventId);assert.equal(event.location,q.address);assert.equal(event.attachments.length,1);assert.ok(!event.attendees);assert.ok(event.description.includes(q.client));
   const rescheduled=await data('/api/proposals/'+q.id+'/schedule',{...input,key:key(),time:'14:00'});assert.equal(rescheduled.schedule.eventId,confirmed.schedule.eventId);assert.equal(fixture.events.size,1);assert.equal(fixture.files.size,2);
+  const updatedAddress='Rua do Atendimento, 123, apto 45, Centro';
+  const addressInput={...input,key:key(),address:updatedAddress};
+  const moved=await data('/api/proposals/'+q.id+'/schedule',addressInput);
+  assert.equal(moved.schedule.address,updatedAddress);
+  assert.equal(fixture.events.get(moved.schedule.eventId).location,updatedAddress);
+  assert.equal(system.repo.listPDFs(q.id).length,1);
+  assert.deepEqual(Buffer.from(await(await request(pdf.url)).arrayBuffer()),bytes);
+  assert.equal(system.repo.proposal(q.id).address,q.address);
+  assert.deepEqual(await data('/api/proposals/'+q.id+'/schedule',addressInput),moved);
+  assert.equal((await request('/api/proposals/'+q.id+'/schedule',{...addressInput,address:'Outro endereco'})).status,409);
+  assert.equal((await request('/api/proposals/'+q.id+'/schedule',{...input,key:key(),address:'   '})).status,400);
   q=await data('/api/proposals/'+q.id,{...q,client:'Cliente atualizado'},'PUT');const pdf2=await data('/api/proposals/'+q.id+'/pdf',{revision:q.revision});assert.equal(pdf2.version,2);assert.deepEqual(Buffer.from(await(await request(pdf.url)).arrayBuffer()),bytes);
   assert.equal((await request('/api/proposals/'+q.id+'/schedule', {...input,key:key()})).status,409);
   await data('/api/proposals/'+q.id+'/schedule/cancel',{key:key()});assert.equal(fixture.events.size,0);assert.equal(system.repo.operation(q.id).status,'generated');
